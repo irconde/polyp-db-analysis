@@ -62,7 +62,7 @@ ones that were executed.
    (`<RAW_ROOT>`, `<DATA_ROOT>`) in `config/sun_config.yaml` and
    `config/polypgen_config.yaml` and run `polypdb pipeline <config>` to
    produce the canonical `frames.parquet` / `cases.parquet`. Each manifest stores
-   the SHA-256 of those parquet files (`provenance`), so you can check that your
+   the SHA-256 of those parquet files (`inputs`), so you can check that your
    canonical data matches the one used for the published packs.
 3. **Build.**
 
@@ -76,12 +76,29 @@ ones that were executed.
    Partition seeds are 47 (k=1) and the first four candidates in 101..120 that
    pass validation (101-104); subsets use seed 13 and few-shot packs use seed
    `1000*k + s` with `s` in 13, 29, 47.
-4. **Verify.** Compare `v3_out/index.yaml` with
-   `SSL4POLYP/data_packs/v3/index.yaml`; the `csv_sha256` entries must be
-   identical for all 221 CSV files (the `manifest.yaml` files differ in paths
-   and in the recorded tool commit, the CSV hashes do not).
+4. **Verify.** The SHA-256 of every pack CSV is listed in the
+   `index.yaml` of each family in `SSL4POLYP/data_packs/v3` and is verified
+   with `scripts/v3/verify_data_packs.py` of that repository. This
+   repository does not ship the packs or a verifier of their hashes.
+   Regenerate the sequence-negative packs with
+   `scripts/build_polypgen_fewshot_s200seq.py` as in
+   `docs/polypgen_fewshot_s200seq.md` and compare them with
+   `data_packs/v3/polypgen_fewshot_s200seq/index.yaml` of SSL4POLYP.
+   The `manifest.yaml` files of regenerated packs differ from the published
+   ones in paths and in the recorded tool commit; the SHA-256 values of the CSV
+   files do not.
 
 `scripts/build_all.sh` is obsolete (pre-v3 flow) and is kept only for reference.
+
+## Manuscript correspondence
+
+| Item | Where |
+|---|---|
+| (a) Cleaning and preprocessing scripts of SUN, PolypGen and HyperKvasir | `src/polypdb/preprocess/` and `src/polypdb/clean_hyperkvasir_unlabeled.py` |
+| (b) v3 packs (221 CSV in `SSL4POLYP/data_packs/v3`) | `scripts/build_v3_packs.py`. The packs themselves are published in `SSL4POLYP/data_packs/v3`, not in this repository. The generator commit cited in the manifests, `d78ed76`, is today `73729bf` (tag `v3-packs`); the full mapping is in [`docs/history-rewrite.csv`](docs/history-rewrite.csv) |
+| (c) Packs `polypgen_fewshot_s200seq` | `scripts/build_polypgen_fewshot_s200seq.py` and `docs/polypgen_fewshot_s200seq.md`. They were generated with commits `56c7a1b` and `fca9597`, created after the history rewrite, so they have no hash correspondence |
+| (d) Reconstruction of HyperKvasir-unlabeled used for SSL-colon-r | `docs/hyperkvasir_unlabeled_rebuild.md`, with the software versions and the SHA-256 of the 99,417 images in `docs/hyperkvasir_unlabeled/` |
+| (e) Verification of the packs | The one described in step 4 above: `python scripts/v3/verify_data_packs.py --v3 --skip-images --roots data/roots.example.json --out <dir>`, run in SSL4POLYP |
 
 ## CLI usage
 
@@ -367,6 +384,11 @@ This command masks auxiliary viewports, removes detected text regions with
 PaddleOCR, crops borders and strips uniform padding, writing the cleaned
 images to ``OUTPUT_DIR``.
 
+The reconstruction of Hyper-Kvasir-unlabeled used for SSL-colon-r (source
+download, software versions, command and the SHA-256 of every output image) is
+documented in the
+[rebuild document](docs/hyperkvasir_unlabeled_rebuild.md).
+
 ## Development
 
 Run tests with `pytest` to verify changes. The suite includes checks for the
@@ -423,7 +445,19 @@ published packs carry the **old** hashes):
 | v2 subsets and few-shot | `dafb5a5` | `4486226` | `v2-subsets-fewshot` |
 | v3 packs (221 CSV) | `d78ed76` | `73729bf` | `v3-packs` |
 
-The final state submitted with the paper is tagged `v3-cmpb-submission`.
+The tag `v3-cmpb-submission` (2026-10-27) predates the PolypGen
+sequence-negative packs and the HyperKvasir rebuild documentation. The version
+of this repository that corresponds to the manuscript is tagged
+`v3-cmpb-manuscript`.
+
+## Data terms
+
+The datasets are not redistributed, and each is subject to the terms of its
+owners: the SUN colonoscopy video database (Showa University and Nagoya
+University), PolypGen, Hyper-Kvasir (CC BY 4.0; cite Borgli et al., Scientific
+Data 7, 283, 2020) and ImageNet (ILSVRC-2012). The packs contain only frame
+identifiers, labels and split assignments. The code of this repository is under
+the Apache-2.0 license (see LICENSE).
 
 ## Contributing
 

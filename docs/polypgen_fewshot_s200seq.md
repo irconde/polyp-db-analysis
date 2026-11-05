@@ -12,9 +12,12 @@ Script: [`scripts/build_polypgen_fewshot_s200seq.py`](../scripts/build_polypgen_
 
 ```bash
 python scripts/build_polypgen_fewshot_s200seq.py \
-    --packs-root /workspace/data_packs_v3_staging \
-    --out /workspace/data_packs_v3_staging/polypgen_fewshot_s200seq
+    --packs-root <DATA_ROOT>/data_packs_v3_staging \
+    --out <DATA_ROOT>/data_packs_v3_staging/polypgen_fewshot_s200seq
 ```
+
+(The packs were generated with this command under `/workspace/` on the authors'
+machine; `<DATA_ROOT>` stands for your own data directory.)
 
 `--packs-root` is the v3 directory (the same CSV as `SSL4POLYP/data_packs/v3`; the
 manifests there must keep their real `roots`, because frame to sequence ids are read

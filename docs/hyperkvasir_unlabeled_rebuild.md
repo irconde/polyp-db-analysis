@@ -5,6 +5,10 @@ was not kept, so it was rebuilt from the official download on 2026-10-29.
 This document records everything needed to audit or repeat the rebuild. Images are
 not stored in the repository, only their hashes.
 
+Paths under `/workspace/` in this document (the zip, the extracted data, the
+environment and the output directory) are paths on the authors' machine, kept
+as they were executed; replace them by your own directories to repeat the rebuild.
+
 ## 1. Source data
 
 | Item | Value |
@@ -125,6 +129,8 @@ Script: [`scripts/verify_hyperkvasir_rebuild.py`](../scripts/verify_hyperkvasir_
   `d9ad754e868aabcc41663b41b27c64778c7fa4662a93c3dc65b59cc8a5782b25`
   (also in [`hyperkvasir_unlabeled_r_sha256.csv.sha256`](hyperkvasir_unlabeled/hyperkvasir_unlabeled_r_sha256.csv.sha256)).
   Check with `gunzip -c hyperkvasir_unlabeled_r_sha256.csv.gz | sha256sum`.
+  The list contains 99,417 images with 99,413 distinct SHA-256 values, because four
+  outputs are byte-identical to others.
 - **Visual review:** 40 random (raw, cleaned) pairs, `random.Random(0)`, on a contact
   sheet at `/workspace/data/hk_rebuild_meta/verification/contact_sheet_pairs.png`
   (file names in `contact_sheet_pairs.txt` next to it; not committed). In the sample
