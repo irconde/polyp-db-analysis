@@ -52,6 +52,11 @@ class ManifestRow:
     brightness: float = -1.0
     contrast: float = -1.0
     bbox_area_frac: float = -1.0
+    recording_id: str = ""
+    polyp_bboxes: str = ""
+    occlusion_mode: str = ""
+    occlusion_box: str = ""
+    polyp_coverage: str = ""
 
 
 def hmac_rank(seed: int, text: str) -> int:

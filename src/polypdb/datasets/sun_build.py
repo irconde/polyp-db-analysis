@@ -285,6 +285,8 @@ def _allocate_negative_cases(
     *,
     targets: Dict[str, int] | None = None,
     verify: bool = True,
+    cap_frac: float = 0.4,
+    min_sources: int = 3,
 ) -> tuple[
     Dict[str, Dict[str, Any]],
     Dict[str, List[str]],
@@ -334,7 +336,7 @@ def _allocate_negative_cases(
         val = int(round(targets["val"] * factor))
         targets = {"train": train, "val": val, "test": total_available - train - val}
 
-    caps = {s: max(1, int(targets[s] * 0.4)) for s in targets}
+    caps = {s: max(1, int(targets[s] * cap_frac)) for s in targets}
     remaining = dict(targets)
 
     ranked_cases = sorted(
@@ -382,7 +384,7 @@ def _allocate_negative_cases(
     for split, counts in per_source_counts.items():
         if verify and any(v > caps[split] for v in counts.values()):
             raise AssertionError("per-source cap exceeded")
-        if verify and len(split_sources[split]) < 3:
+        if verify and targets.get(split, 0) > 0 and len(split_sources[split]) < min_sources:
             raise AssertionError("fewer than 3 negative sources assigned")
 
     seen: set[str] = set()
@@ -860,3 +862,337 @@ def build_sun_morphology(
 
 
 __all__ = ["build_sun_full", "build_sun_morphology"]
+
+
+# ---------------------------------------------------------------------------
+# Recording-grouped k-fold packs
+# ---------------------------------------------------------------------------
+
+_RECORDING_RE = r"^case_[MF]_(\d+_[0-9A-Za-z]+)_"
+
+
+def _default_recordings(root: Path) -> Dict[str, str]:
+    """Return ``case_id -> recording id`` from the original frame names.
+
+    SUN keeps the original file name of every frame in ``source_frame_id``
+    (``case_M_<timestamp>_<recording id>_...``); the timestamp and id are constant
+    within a case and identify one colonoscopy recording, i.e. one patient.
+    """
+
+    import pandas as pd
+
+    df = pd.read_parquet(root / "manifests" / "frames.parquet", columns=["global_case_id", "source_frame_id"])
+    df["recording"] = df["source_frame_id"].astype(str).str.extract(_RECORDING_RE)[0]
+    out: Dict[str, str] = {}
+    for case_id, group in df.groupby("global_case_id"):
+        values = sorted(set(group["recording"].dropna()))
+        if len(values) != 1:
+            raise ValueError(f"case {case_id} maps to {len(values)} recordings")
+        out[str(case_id)] = values[0]
+    return out
+
+
+def _default_boxes(root: Path) -> Dict[str, List[tuple]]:
+    """Return ``frame_path -> [(x, y, w, h), ...]`` (pixels) from the SUN annotations."""
+
+    import pandas as pd
+
+    ann_path = root / "manifests" / "annotations.parquet"
+    if not ann_path.exists():
+        return {}
+    ann = pd.read_parquet(ann_path)
+    frames = pd.read_parquet(root / "manifests" / "frames.parquet", columns=["global_frame_id", "img_path"])
+    path_of = dict(zip(frames["global_frame_id"], frames["img_path"]))
+    boxes: Dict[str, List[tuple]] = {}
+    for row in ann.itertuples(index=False):
+        if getattr(row, "bbox_format", "xywh") != "xywh" or bool(getattr(row, "bbox_normalized", False)):
+            raise ValueError("expected absolute xywh boxes")
+        path = path_of.get(row.global_frame_id)
+        if path is None:
+            continue
+        boxes.setdefault(Path(path).as_posix(), []).append(
+            (float(row.bbox_x), float(row.bbox_y), float(row.bbox_w), float(row.bbox_h))
+        )
+    return boxes
+
+
+def _assign_groups_exact(groups: List[tuple], k: int, per_fold: int) -> List[int] | None:
+    """Assign ``groups`` (name, size) in the given order to ``k`` folds of exactly ``per_fold``.
+
+    Depth-first search; at each step the folds are tried from the fewest assigned cases
+    (ties by fold index). Returns the fold of each group or ``None`` when infeasible.
+    """
+
+    loads = [0] * k
+    assign: List[int] = [-1] * len(groups)
+    remaining = [0] * (len(groups) + 1)
+    for i in range(len(groups) - 1, -1, -1):
+        remaining[i] = remaining[i + 1] + groups[i][1]
+
+    def rec(i: int) -> bool:
+        if i == len(groups):
+            return all(load == per_fold for load in loads)
+        size = groups[i][1]
+        for fold in sorted(range(k), key=lambda f: (loads[f], f)):
+            if loads[fold] + size > per_fold:
+                continue
+            loads[fold] += size
+            assign[i] = fold
+            if sum(per_fold - load for load in loads) == remaining[i + 1] and rec(i + 1):
+                return True
+            loads[fold] -= size
+            assign[i] = -1
+        return False
+
+    return assign if rec(0) else None
+
+
+def build_sun_folds(
+    sun_root: Path,
+    out_dir: Path,
+    partition_seed: int,
+    frame_seed: int = 47,
+    frames_per_case: int = 33,
+    k: int = 5,
+    *,
+    negative_cap_frac: float = 0.6,
+    indexer: Indexer | None = None,
+    recordings: Dict[str, str] | None = None,
+    boxes: Dict[str, List[tuple]] | None = None,
+    verify: bool = True,
+) -> Dict[str, Any]:
+    """Build ``k`` recording-grouped cross-validation packs for one partition.
+
+    * Positives: all cases, ``frames_per_case`` frames each selected with
+      ``hmac_sha256(frame_path, frame_seed)`` (identical in every partition). Cases are
+      grouped by recording; groups are shuffled with ``random.Random(partition_seed)`` and
+      assigned to ``k`` folds of exactly ``n_pos / k`` cases, keeping each recording in one fold.
+    * Negative videos: a video sharing the recording of a positive case goes to that case's
+      fold; the remaining videos, grouped by recording, are shuffled with the partition seed
+      and each is assigned in that order to the fold with the fewest negative frames so far.
+    * Negative cases: per fold, ``n_pos / k`` non-overlapping contiguous chunks of
+      ``frames_per_case`` frames from that fold's videos (``_allocate_negative_cases``, per-video
+      cap ``negative_cap_frac`` of the fold target, chunk ranking seeded with the partition seed).
+    * Pack ``f`` (written to ``<out_dir.parent>/<out_dir.name>_f<f>``): test = fold ``f``,
+      val = fold ``(f + 1) % k``, train = the other folds.
+
+    Returns the partition summary (also written to ``out_dir/partition.yaml``).
+    """
+
+    import random
+    import yaml
+
+    if indexer is None:
+        indexer = _default_indexer
+    index = indexer(sun_root)
+    if recordings is None:
+        recordings = _default_recordings(sun_root)
+    if boxes is None:
+        boxes = _default_boxes(sun_root)
+
+    pos_cases = {cid: c for cid, c in index.items() if c.get("label") == 1}
+    neg_cases = {cid: c for cid, c in index.items() if c.get("label") == 0}
+    n_pos = len(pos_cases)
+    if n_pos % k:
+        raise ValueError(f"{n_pos} positive cases cannot be split into {k} equal folds")
+    per_fold = n_pos // k
+
+    rng = random.Random(partition_seed)
+    pos_groups: Dict[str, List[str]] = {}
+    for cid in sorted(pos_cases):
+        pos_groups.setdefault(recordings[cid], []).append(cid)
+    group_names = sorted(pos_groups)
+    rng.shuffle(group_names)
+    assignment = _assign_groups_exact([(g, len(pos_groups[g])) for g in group_names], k, per_fold)
+    if assignment is None:
+        raise AssertionError("no assignment of recordings to folds with equal positive counts")
+    fold_of_recording = {g: f for g, f in zip(group_names, assignment)}
+    pos_fold = {cid: fold_of_recording[recordings[cid]] for cid in pos_cases}
+
+    # Negative videos
+    neg_fold: Dict[str, int] = {}
+    neg_frames = [0] * k
+    free_groups: Dict[str, List[str]] = {}
+    for cid in sorted(neg_cases):
+        rec = recordings[cid]
+        if rec in fold_of_recording:
+            neg_fold[cid] = fold_of_recording[rec]
+            neg_frames[neg_fold[cid]] += len(neg_cases[cid]["frames"])
+        else:
+            free_groups.setdefault(rec, []).append(cid)
+    linked = sorted(neg_fold)
+    free_names = sorted(free_groups)
+    rng.shuffle(free_names)
+    for rec in free_names:
+        fold = min(range(k), key=lambda f: (neg_frames[f], f))
+        for cid in free_groups[rec]:
+            neg_fold[cid] = fold
+            neg_frames[fold] += len(neg_cases[cid]["frames"])
+
+    # Negative chunks per fold
+    fold_neg_ids: Dict[int, List[str]] = {}
+    fold_virtual: Dict[str, Dict[str, Any]] = {}
+    for fold in range(k):
+        cases_f = {cid: neg_cases[cid] for cid in neg_cases if neg_fold[cid] == fold}
+        virtual, split_ids, _, _, _ = _allocate_negative_cases(
+            cases_f,
+            partition_seed,
+            frames_per_case,
+            targets={"train": per_fold, "val": 0, "test": 0},
+            verify=verify,
+            cap_frac=negative_cap_frac,
+            min_sources=2,
+        )
+        if verify and len(split_ids["train"]) != per_fold:
+            raise AssertionError(f"fold {fold}: {len(split_ids['train'])} negative cases")
+        fold_neg_ids[fold] = sorted(split_ids["train"])
+        fold_virtual.update(virtual)
+
+    fold_pos_ids = {f: sorted(c for c in pos_cases if pos_fold[c] == f) for f in range(k)}
+
+    def rows_for(case_ids: List[str], split: str) -> List[ManifestRow]:
+        out: List[ManifestRow] = []
+        for case_id in case_ids:
+            case = pos_cases.get(case_id) or fold_virtual[case_id]
+            source = case.get("source_case_id", case_id)
+            frames = pick_k(case["frames"], frame_seed, frames_per_case, key=lambda r: r["frame_path"])
+            for frame in frames:
+                bxs = boxes.get(frame["frame_path"], []) if case["label"] == 1 else []
+                out.append(
+                    ManifestRow(
+                        dataset="SUN",
+                        split=split,
+                        case_id=case_id,
+                        frame_id=f"{case_id}/{frame['frame_path']}",
+                        frame_path=frame["frame_path"],
+                        label=case["label"],
+                        store_id="sun",
+                        morphology=frame.get("morphology", ""),
+                        source_video=frame.get("source_video", ""),
+                        frame_index=int(frame.get("frame_index", -1)),
+                        width=int(frame.get("width", -1)),
+                        height=int(frame.get("height", -1)),
+                        synthetic_case_id=case.get("synthetic_case_id", ""),
+                        source_case_id=source,
+                        chunk_start=int(case.get("chunk_start", -1)),
+                        chunk_end=int(case.get("chunk_end", -1)),
+                        split_unit="case",
+                        synthetic_case=bool(case.get("synthetic_case_id")),
+                        recording_id=recordings[source],
+                        polyp_bboxes=";".join(",".join(f"{v:g}" for v in b) for b in bxs),
+                    )
+                )
+        return out
+
+    git_commit = tool_provenance()["git_commit"]
+    command = (
+        f"polypdb sun folds --root {sun_root} --out {out_dir} --partition-seed {partition_seed} "
+        f"--frame-seed {frame_seed} --frames-per-case {frames_per_case} --k {k}"
+    )
+    packs: Dict[str, Any] = {}
+    for test_fold in range(k):
+        val_fold = (test_fold + 1) % k
+        train_folds = [f for f in range(k) if f not in (test_fold, val_fold)]
+        membership = {
+            "train": (sum((fold_pos_ids[f] for f in train_folds), []), sum((fold_neg_ids[f] for f in train_folds), [])),
+            "val": (fold_pos_ids[val_fold], fold_neg_ids[val_fold]),
+            "test": (fold_pos_ids[test_fold], fold_neg_ids[test_fold]),
+        }
+        splits = {s: rows_for(sorted(p) + sorted(n), s) for s, (p, n) in membership.items()}
+        # The 70/15/15 targets of _compute_assertions do not apply to folds; check leakage,
+        # balance and frames per case here.
+        assertions = _compute_assertions(splits, frames_per_case, verify=False)
+        assertions.pop("split_target_mismatches", None)
+        counts = assertions["split_targets_met"]
+        expected_pos = {"train": per_fold * (k - 2), "val": per_fold, "test": per_fold}
+        if verify and (
+            assertions["no_case_leakage_across_splits"] is not True
+            or assertions["all_cases_have_33_frames"] is not True
+            or any(counts[s]["pos_cases"] != expected_pos[s] or counts[s]["neg_cases"] != expected_pos[s] for s in counts)
+        ):
+            raise AssertionError(f"fold pack {test_fold}: split invariants not met: {counts}")
+        recs = {s: {r.recording_id for r in rows} for s, rows in splits.items()}
+        sources = {s: {r.source_case_id for r in rows if r.label == 0} for s, rows in splits.items()}
+        for a, b in combinations(splits, 2):
+            if verify and recs[a] & recs[b]:
+                raise AssertionError(f"recording shared by {a} and {b}")
+            if verify and sources[a] & sources[b]:
+                raise AssertionError(f"negative source video shared by {a} and {b}")
+        assertions.update(
+            {
+                "no_recording_leakage": True,
+                "no_negative_source_video_leakage": True,
+                "cases_per_fold": {"pos": per_fold, "neg": per_fold},
+                "folds": {"train": train_folds, "val": val_fold, "test": test_fold},
+            }
+        )
+        name = f"{out_dir.name}_f{test_fold}"
+        meta = {
+            "name": name,
+            "version": "0.0",
+            "generator": {
+                "repo": "polyp-db-analysis",
+                "git_commit": git_commit,
+                "command": command,
+                "partition_seed": partition_seed,
+                "frame_seed": frame_seed,
+            },
+            "policy": {
+                "unit_of_split": "recording",
+                "recording_rule": "timestamp and recording id of source_frame_id (one colonoscopy)",
+                "k": k,
+                "val_fold": "(test_fold + 1) % k",
+                "frames_per_case": frames_per_case,
+                "positive_assignment": "recordings shuffled with random.Random(partition_seed); exact equal folds",
+                "negative_video_assignment": "linked to positive recording, else shuffled order to fold with fewest negative frames",
+                "negative_chunk_cap_fraction": negative_cap_frac,
+                "chunk_ranking": "hmac_sha256(case_id/chunk, partition_seed)",
+            },
+            "frame_sampling": {
+                "selection": "hmac_sha256(frame_path,salt)",
+                "path_is_relative_to": "roots.sun",
+                "salt_id": f"seed-{frame_seed}",
+                "frames_per_case": frames_per_case,
+            },
+            "roots": {"sun": str(sun_root)},
+            "assertions": assertions,
+            "splits": {
+                s: {
+                    "pos_cases": sorted(p),
+                    "neg_cases": sorted(n),
+                    "neg_source_videos": sorted({fold_virtual[c]["source_case_id"] for c in n}),
+                    "recordings": sorted(recs[s]),
+                }
+                for s, (p, n) in membership.items()
+            },
+        }
+        pack_dir = out_dir.parent / name
+        write_pack(pack_dir, splits, meta)
+        packs[name] = str(pack_dir)
+
+    summary = {
+        "partition": out_dir.name,
+        "partition_seed": partition_seed,
+        "frame_seed": frame_seed,
+        "k": k,
+        "folds": {
+            f: {
+                "pos_cases": fold_pos_ids[f],
+                "neg_videos": sorted(c for c in neg_cases if neg_fold[c] == f),
+                "neg_cases": fold_neg_ids[f],
+                "neg_frames_available": neg_frames[f],
+            }
+            for f in range(k)
+        },
+        "linked_negative_videos": linked,
+        "packs": packs,
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "partition.yaml").write_text(yaml.safe_dump(summary, sort_keys=False))
+    return summary
+
+
+def negative_video_partition(summary: Dict[str, Any]) -> frozenset:
+    """Negative-video assignment of a partition as a set of per-fold sets (label-free)."""
+
+    return frozenset(frozenset(v["neg_videos"]) for v in summary["folds"].values())

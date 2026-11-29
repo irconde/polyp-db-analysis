@@ -46,6 +46,11 @@ CSV_FIELDS = [
 ]
 
 
+# Optional columns, written only when at least one row sets them, so packs that do not use them
+# keep the original CSV layout byte for byte.
+OPTIONAL_CSV_FIELDS = ["recording_id", "polyp_bboxes", "occlusion_mode", "occlusion_box", "polyp_coverage"]
+
+
 def _ensure_relative(path: str) -> None:
     p = Path(path)
     if p.is_absolute() or p.as_posix() != path:
@@ -62,11 +67,14 @@ def write_csv(rows: List[ManifestRow], path: Path) -> None:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        fields = list(CSV_FIELDS) + [
+            name for name in OPTIONAL_CSV_FIELDS if any(getattr(row, name) for row in rows)
+        ]
+        writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for row in rows:
             _ensure_relative(row.frame_path)
-            writer.writerow({field: getattr(row, field) for field in CSV_FIELDS})
+            writer.writerow({field: getattr(row, field) for field in fields})
 
 
 def read_csv(path: Path) -> List[ManifestRow]:
@@ -108,6 +116,11 @@ def read_csv(path: Path) -> List[ManifestRow]:
                     brightness=float(raw.get("brightness", -1.0)),
                     contrast=float(raw.get("contrast", -1.0)),
                     bbox_area_frac=float(raw.get("bbox_area_frac", -1.0)),
+                    recording_id=raw.get("recording_id", "") or "",
+                    polyp_bboxes=raw.get("polyp_bboxes", "") or "",
+                    occlusion_mode=raw.get("occlusion_mode", "") or "",
+                    occlusion_box=raw.get("occlusion_box", "") or "",
+                    polyp_coverage=raw.get("polyp_coverage", "") or "",
                 )
             )
     return rows

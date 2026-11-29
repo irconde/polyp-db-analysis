@@ -3,9 +3,9 @@
 from pathlib import Path
 import yaml
 
-from ..datasets.sun_build import build_sun_full, build_sun_morphology
+from ..datasets.sun_build import build_sun_folds, build_sun_full, build_sun_morphology
 from ..datasets.sun_corrupt import build_sun_corrupt
-from ..datasets.sun_perturbations import build_sun_test_perturbations
+from ..datasets.sun_perturbations import build_sun_cv_perturbations, build_sun_test_perturbations
 from ..subsets.sun_subsets import (
     CANONICAL_SUBSET_PERCENTAGES,
     CANONICAL_SUBSET_SEED,
@@ -92,7 +92,23 @@ def register(subparsers) -> None:
         default=47,
         help="Master seed for perturbation RNGs (default: 47)",
     )
+    perturb.add_argument(
+        "--occlusion-avoid",
+        action="store_true",
+        help="Precompute occlusion rectangles and polyp coverage, and add the occlusion_avoid conditions",
+    )
+    perturb.add_argument("--image-size", type=int, default=224, help="Resized frame size for occlusion geometry")
     perturb.set_defaults(func=_run_perturb)
+
+    folds = sub.add_parser("folds", help="Build recording-grouped k-fold packs for one partition")
+    folds.add_argument("--root", type=Path, required=True, help="Path to SUN dataset root")
+    folds.add_argument("--out", type=Path, required=True, help="Partition directory; packs are written next to it as <out>_f<k>")
+    folds.add_argument("--partition-seed", type=int, required=True)
+    folds.add_argument("--frame-seed", type=int, default=47)
+    folds.add_argument("--frames-per-case", type=int, default=33)
+    folds.add_argument("--k", type=int, default=5)
+    folds.add_argument("--negative-cap-frac", type=float, default=0.6)
+    folds.set_defaults(func=_run_folds)
 
 
 
@@ -142,10 +158,29 @@ def _run_corrupt(args) -> None:
     print(manifest.get("counts", {}))
 
 
-def _run_perturb(args) -> None:
-    build_sun_test_perturbations(
-        args.pack, args.out, rng_master_seed=args.rng_master_seed
+def _run_folds(args) -> None:
+    summary = build_sun_folds(
+        args.root,
+        args.out,
+        args.partition_seed,
+        frame_seed=args.frame_seed,
+        frames_per_case=args.frames_per_case,
+        k=args.k,
+        negative_cap_frac=args.negative_cap_frac,
     )
+    for name, path in summary["packs"].items():
+        print(name, path)
+
+
+def _run_perturb(args) -> None:
+    if args.occlusion_avoid:
+        build_sun_cv_perturbations(
+            args.pack, args.out, rng_master_seed=args.rng_master_seed, image_size=args.image_size
+        )
+    else:
+        build_sun_test_perturbations(
+            args.pack, args.out, rng_master_seed=args.rng_master_seed
+        )
     manifest = yaml.safe_load((args.out / "manifest.yaml").read_text(encoding="utf-8"))
     print(args.out)
     print(manifest.get("counts", {}))
