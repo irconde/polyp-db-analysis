@@ -6,6 +6,7 @@ import yaml
 from ..datasets.sun_build import build_sun_folds, build_sun_full, build_sun_morphology
 from ..datasets.sun_corrupt import build_sun_corrupt
 from ..datasets.sun_perturbations import build_sun_cv_perturbations, build_sun_test_perturbations
+from ..datasets.phase3_perturbations import build_external_perturbations, build_sun_phase3_perturbations
 from ..subsets.sun_subsets import (
     CANONICAL_SUBSET_PERCENTAGES,
     CANONICAL_SUBSET_SEED,
@@ -100,6 +101,19 @@ def register(subparsers) -> None:
     perturb.add_argument("--image-size", type=int, default=224, help="Resized frame size for occlusion geometry")
     perturb.set_defaults(func=_run_perturb)
 
+    p3 = sub.add_parser("perturb3", help="Phase 3 perturbation pack of one cross-validation cell")
+    p3.add_argument("--phase2-pack", type=Path, required=True, help="Phase 2 perturbation pack of the cell")
+    p3.add_argument("--fold-pack", type=Path, required=True, help="Fold pack of the cell (donor frames from train)")
+    p3.add_argument("--out", type=Path, required=True)
+    p3.add_argument("--rng-master-seed", type=int, default=47)
+    p3.set_defaults(func=lambda a: _print_pack(build_sun_phase3_perturbations(a.phase2_pack, a.fold_pack, a.out, a.rng_master_seed), a.out))
+
+    ext = sub.add_parser("external-perturb3", help="Phase 3 conditions on an external test pack (e.g. PolypGen)")
+    ext.add_argument("--pack", type=Path, required=True)
+    ext.add_argument("--out", type=Path, required=True)
+    ext.add_argument("--rng-master-seed", type=int, default=47)
+    ext.set_defaults(func=lambda a: _print_pack(build_external_perturbations(a.pack, a.out, a.rng_master_seed), a.out))
+
     folds = sub.add_parser("folds", help="Build recording-grouped k-fold packs for one partition")
     folds.add_argument("--root", type=Path, required=True, help="Path to SUN dataset root")
     folds.add_argument("--out", type=Path, required=True, help="Partition directory; packs are written next to it as <out>_f<k>")
@@ -170,6 +184,11 @@ def _run_folds(args) -> None:
     )
     for name, path in summary["packs"].items():
         print(name, path)
+
+
+def _print_pack(meta, out) -> None:
+    print(out)
+    print(meta.get("assertions", {}).get("per_condition_row_count", {}))
 
 
 def _run_perturb(args) -> None:

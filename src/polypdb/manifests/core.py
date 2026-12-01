@@ -57,6 +57,10 @@ class ManifestRow:
     occlusion_mode: str = ""
     occlusion_box: str = ""
     polyp_coverage: str = ""
+    motion_length: str = ""
+    motion_angle: str = ""
+    fill_source_path: str = ""
+    fill_box: str = ""
 
 
 def hmac_rank(seed: int, text: str) -> int:

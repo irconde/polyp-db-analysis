@@ -48,7 +48,10 @@ CSV_FIELDS = [
 
 # Optional columns, written only when at least one row sets them, so packs that do not use them
 # keep the original CSV layout byte for byte.
-OPTIONAL_CSV_FIELDS = ["recording_id", "polyp_bboxes", "occlusion_mode", "occlusion_box", "polyp_coverage"]
+OPTIONAL_CSV_FIELDS = [
+    "recording_id", "polyp_bboxes", "occlusion_mode", "occlusion_box", "polyp_coverage",
+    "motion_length", "motion_angle", "fill_source_path", "fill_box",
+]
 
 
 def _ensure_relative(path: str) -> None:
@@ -121,6 +124,10 @@ def read_csv(path: Path) -> List[ManifestRow]:
                     occlusion_mode=raw.get("occlusion_mode", "") or "",
                     occlusion_box=raw.get("occlusion_box", "") or "",
                     polyp_coverage=raw.get("polyp_coverage", "") or "",
+                    motion_length=raw.get("motion_length", "") or "",
+                    motion_angle=raw.get("motion_angle", "") or "",
+                    fill_source_path=raw.get("fill_source_path", "") or "",
+                    fill_box=raw.get("fill_box", "") or "",
                 )
             )
     return rows
