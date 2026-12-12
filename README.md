@@ -90,7 +90,29 @@ ones that were executed.
 
 `scripts/build_all.sh` is obsolete (pre-v3 flow) and is kept only for reference.
 
-## Manuscript correspondence
+## Use in colonoscopy-ssl-robustness (BMC Medical Imaging revision)
+
+The revised article "Benchmarking self-supervised pretraining for frame-level colonoscopy polyp detection
+under synthetic acquisition perturbations" uses this repository through
+[colonoscopy-ssl-robustness](https://github.com/irconde/colonoscopy-ssl-robustness). The version cited in that
+article is the tag `v2-revision` of both repositories.
+
+| Item | Where |
+|---|---|
+| Cleaning of HyperKvasir-unlabeled (corpus of the SSL-Colon encoders, 99,417 images) | `src/polypdb/clean_hyperkvasir_unlabeled.py`, `docs/hyperkvasir_unlabeled_rebuild.md` (the SHA-256 list is the same corpus that item (d) below calls SSL-colon-r) |
+| Recording-grouped 5-fold packs of SUN, one per partition (partition seeds 47, 29, 13; 33 frames per case) | `polypdb sun folds --root SUN_ROOT --out OUT --partition-seed SEED --frame-seed 47 --frames-per-case 33 --k 5` |
+| Original perturbation battery of each fold, with the polyp-avoiding occlusion | `polypdb sun perturb --pack FOLD_PACK --out OUT --rng-master-seed 47 --occlusion-avoid` |
+| Extended battery and filled occluders (mean and mucosa fill) of each fold | `polypdb sun perturb3 --phase2-pack PERTURB_PACK --fold-pack FOLD_PACK --out OUT --rng-master-seed 47` |
+| The same conditions on an external pack (PolypGen; not reported in the article) | `polypdb sun external-perturb3 --pack PACK --out OUT --rng-master-seed 47` |
+
+`scripts/build_cv_packs.sh` and `scripts/build_phase3_packs.sh` of colonoscopy-ssl-robustness run these commands
+for all partitions and folds; the manifests of its `data_packs/` record the commands and the SHA-256 of every
+CSV.
+
+## Manuscript correspondence (SSL4POLYP)
+
+This section and the tags below refer to the SSL4POLYP manuscript, not to the article above.
+
 
 | Item | Where |
 |---|---|
@@ -447,8 +469,9 @@ published packs carry the **old** hashes):
 
 The tag `v3-cmpb-submission` (2026-10-27) predates the PolypGen
 sequence-negative packs and the HyperKvasir rebuild documentation. The version
-of this repository that corresponds to the manuscript is tagged
-`v3-cmpb-manuscript`.
+of this repository that corresponds to the SSL4POLYP manuscript is tagged
+`v3-cmpb-manuscript`; the version cited by the colonoscopy-ssl-robustness
+article is tagged `v2-revision` (see above).
 
 ## Data terms
 
